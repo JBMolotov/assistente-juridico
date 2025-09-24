@@ -1,0 +1,196 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: assistente-juridico-api
+  labels:
+    app: assistente-juridico
+    component: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: assistente-juridico
+      component: api
+  template:
+    metadata:
+      labels:
+        app: assistente-juridico
+        component: api
+    spec:
+      containers:
+        - name: api
+          image: ${DOCKER_REGISTRY}/assistente-juridico:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+            - containerPort: 9090
+          env:
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: assistente-juridico-secrets
+                  key: openai-api-key
+            - name: LLM_MODEL
+              value: "gpt-4-turbo"
+            - name: VECTOR_DB_PATH
+              value: "/app/data/vector_db"
+            - name: LOG_DIR
+              value: "/app/logs"
+            - name: USE_PROMETHEUS
+              value: "true"
+            - name: USE_CLOUDWATCH
+              value: "false"
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "500m"
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: logs
+              mountPath: /app/logs
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: assistente-juridico-data
+        - name: logs
+          persistentVolumeClaim:
+            claimName: assistente-juridico-logs
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: assistente-juridico-web
+  labels:
+    app: assistente-juridico
+    component: web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: assistente-juridico
+      component: web
+  template:
+    metadata:
+      labels:
+        app: assistente-juridico
+        component: web
+    spec:
+      containers:
+        - name: web
+          image: ${DOCKER_REGISTRY}/assistente-juridico:latest
+          imagePullPolicy: Always
+          command:
+            [
+              "streamlit",
+              "run",
+              "src/ui/app.py",
+              "--server.port=8501",
+              "--server.address=0.0.0.0",
+            ]
+          ports:
+            - containerPort: 8501
+          env:
+            - name: API_URL
+              value: "http://assistente-juridico-api-service:8000"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "200m"
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8501
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8501
+            initialDelaySeconds: 5
+            periodSeconds: 5
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: assistente-juridico-indexer
+  labels:
+    app: assistente-juridico
+    component: indexer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: assistente-juridico
+      component: indexer
+  template:
+    metadata:
+      labels:
+        app: assistente-juridico
+        component: indexer
+    spec:
+      containers:
+        - name: indexer
+          image: ${DOCKER_REGISTRY}/assistente-juridico:latest
+          imagePullPolicy: Always
+          command: ["/bin/sh"]
+          args:
+            - "-c"
+            - |
+              while true; do
+                echo "Executando indexação de documentos..."
+                python src/pipeline/indexer.py
+                echo "Indexação concluída. Próxima execução em 3 horas."
+                sleep 10800
+              done
+          env:
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: assistente-juridico-secrets
+                  key: openai-api-key
+            - name: VECTOR_DB_PATH
+              value: "/app/data/vector_db"
+            - name: DATA_INPUT_DIR
+              value: "/app/data/input"
+            - name: DATA_OUTPUT_DIR
+              value: "/app/data/processed"
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1"
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: logs
+              mountPath: /app/logs
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: assistente-juridico-data
+        - name: logs
+          persistentVolumeClaim:
+            claimName: assistente-juridico-logs
